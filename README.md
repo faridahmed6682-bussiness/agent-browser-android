@@ -68,6 +68,8 @@ link menu (নতুন tab/copy), engine crash-এ tab recovery, Safe Browsing�
   নিয়মে Live প্রথমে app খোলা অবস্থায় শুরু করতে হয়, mic অনুমতি লাগে,
   আর Samsung battery optimization Unrestricted না করলে দীর্ঘ সময়ে
   system বন্ধ করে দিতে পারে।
+- Skydive-ধাঁচের mouse pointer: agent click/type করার আগে নীল তীর
+  element-এর মাঝখানে glide করে যায়, ring+label দেখায়, click-এ ripple।
 - STOP bubble default লুকানো (toggle আছে); notification/app/voice
   "থামো" দিয়ে সবসময় STOP।
 

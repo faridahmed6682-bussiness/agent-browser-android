@@ -1011,8 +1011,8 @@ class MainActivity : Activity() {
             } else { repeat = 0; lastSignature = signature }
             log("ধাপ $step: ${action.action} ${if (action.index >= 0) "#${action.index}" else ""} ${action.reason.take(90)}")
             when (action.action) {
-                "done" -> { log("✅ ${action.reason}"); speak("কাজ শেষ"); return }
-                "ask" -> { log("❓ ${action.reason}"); speak(action.reason); return }
+                "done" -> { hidePointer(); log("✅ ${action.reason}"); speak("কাজ শেষ"); return }
+                "ask" -> { hidePointer(); log("❓ ${action.reason}"); speak(action.reason); return }
                 "scroll_down" -> main.post { agentView().pageDown(false) }
                 "scroll_up" -> main.post { agentView().pageUp(false) }
                 "back" -> main.post { if (agentView().canGoBack()) agentView().goBack() }
@@ -1044,6 +1044,8 @@ class MainActivity : Activity() {
                         if (!ok) { log("🚫 অনুমতি দেওয়া হয়নি — কাজ থামল"); return }
                     }
                     if (AgentBus.stopRequested) throw InterruptedException()
+                    showPointer(action.index, elText, action.action == "click")
+                    if (AgentBus.stopRequested) { hidePointer(); throw InterruptedException() }
                     if (action.action == "click") {
                         val expected = JSONObject.quote(elText.take(30))
                         val res = unquoteJs(evalJs("(function(){var e=document.querySelector('[data-ab-i=\"${action.index}\"]');" +
@@ -1073,6 +1075,70 @@ class MainActivity : Activity() {
             Thread.sleep(1200)
         }
         log("⏱ 30 ধাপ শেষ — কাজ অসম্পূর্ণ থাকতে পারে")
+    }
+
+    /** Skydive-style mouse pointer inside the page: arrow glides to the
+     *  element centre, annotation ring + label, click ripple. Pure DOM
+     *  overlay (pointer-events none), no extra permission, tiny APK. */
+    private fun showPointer(index: Int, label: String, click: Boolean) {
+        val quoted = JSONObject.quote(label.take(40))
+        evalJs("""(function(){
+          var e=document.querySelector('[data-ab-i="$index"]'); if(!e) return 'missing';
+          e.scrollIntoView({block:'center'});
+          var r=e.getBoundingClientRect();
+          var x=r.left+r.width/2, y=r.top+r.height/2;
+          var p=document.getElementById('ab-pointer');
+          if(!p){
+            p=document.createElement('div'); p.id='ab-pointer';
+            p.style.cssText='position:fixed;z-index:2147483647;pointer-events:none;'+
+              'left:50%;top:50%;transition:left .45s cubic-bezier(.2,.8,.2,1),top .45s cubic-bezier(.2,.8,.2,1);'+
+              'filter:drop-shadow(0 2px 6px rgba(0,0,0,.5))';
+            p.innerHTML='<svg width="34" height="34" viewBox="0 0 24 24">'+
+              '<path d="M4 2 L20 12 L13 13 L16 21 L13 22 L10 14 L5 19 Z" '+
+              'fill="#38bdf8" stroke="#fff" stroke-width="1.6"/></svg>'+
+              '<div id="ab-pointer-label" style="position:absolute;left:26px;top:22px;'+
+              'background:#0ea5e9;color:#fff;font:12px sans-serif;padding:2px 8px;'+
+              'border-radius:10px;white-space:nowrap;max-width:180px;overflow:hidden"></div>';
+            document.documentElement.appendChild(p);
+          }
+          var ring=document.getElementById('ab-ring');
+          if(!ring){
+            ring=document.createElement('div'); ring.id='ab-ring';
+            ring.style.cssText='position:fixed;z-index:2147483646;pointer-events:none;'+
+              'border:3px solid #38bdf8;border-radius:10px;transition:all .45s;'+
+              'box-shadow:0 0 0 4px rgba(56,189,248,.25)';
+            document.documentElement.appendChild(ring);
+          }
+          requestAnimationFrame(function(){
+            p.style.left=x+'px'; p.style.top=y+'px';
+            ring.style.left=(r.left-4)+'px'; ring.style.top=(r.top-4)+'px';
+            ring.style.width=(r.width+8)+'px'; ring.style.height=(r.height+8)+'px';
+            var lb=document.getElementById('ab-pointer-label');
+            if(lb) lb.textContent=$quoted;
+          });
+          if($click){
+            setTimeout(function(){
+              var rip=document.createElement('div');
+              rip.style.cssText='position:fixed;z-index:2147483647;pointer-events:none;'+
+                'left:'+(x-6)+'px;top:'+(y-6)+'px;width:12px;height:12px;border-radius:50%;'+
+                'border:3px solid #38bdf8;transition:all .5s;opacity:1';
+              document.documentElement.appendChild(rip);
+              requestAnimationFrame(function(){
+                rip.style.left=(x-28)+'px'; rip.style.top=(y-28)+'px';
+                rip.style.width='56px'; rip.style.height='56px'; rip.style.opacity='0';
+              });
+              setTimeout(function(){ rip.remove(); }, 600);
+            }, 470);
+          }
+          return 'ok';
+        })()""", 3)
+        try { Thread.sleep(520) } catch (_: InterruptedException) { }
+    }
+
+    private fun hidePointer() {
+        evalJs("(function(){var p=document.getElementById('ab-pointer');" +
+            "var r=document.getElementById('ab-ring');" +
+            "if(p)p.remove(); if(r)r.remove(); return 'ok';})()", 3)
     }
 
     private fun speak(text: String) {
