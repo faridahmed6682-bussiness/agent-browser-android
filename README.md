@@ -36,7 +36,11 @@ Background mic Android-এর অনুমতির সীমায় চলব
 Tabs (popup/login window নতুন tab-এ), address/search bar, back/forward/reload,
 history, bookmark, desktop mode toggle, third-party cookie option (default
 off), download manager (APK/exe-তে সতর্কতা), file upload, find in page,
-zoom, login session থেকে যায়, session restore।
+zoom, login session থেকে যায়, session restore। আসল Chrome-এর সবচেয়ে
+কাছাকাছি: একই Chromium engine (system WebView), "; wv" embedded marker
+ছাড়া user-agent, fullscreen video, site camera/mic/location অনুমতি dialog,
+JS alert/confirm/prompt dialog, SSL সতর্কতায় নিজের সিদ্ধান্ত, long-press
+link menu (নতুন tab/copy), engine crash-এ tab recovery, Safe Browsing।
 
 ## AI agent
 
@@ -58,6 +62,12 @@ zoom, login session থেকে যায়, session restore।
   লেখা/screenshot save হয় না।
 - দীর্ঘ কাজ: foreground service + notification STOP, wake lock,
   battery optimization বন্ধের নির্দেশ, lane fail হলে reconnect/failover।
+- **Background voice:** Live শুরু করলে microphone-type foreground service
+  চালু হয় (notification দেখা যায়), তাই অন্য app-এ গেলেও voice command
+  শোনা ও কাজ করা যায়; page JS-ও background-এ চলতে থাকে। Android-এর
+  নিয়মে Live প্রথমে app খোলা অবস্থায় শুরু করতে হয়, mic অনুমতি লাগে,
+  আর Samsung battery optimization Unrestricted না করলে দীর্ঘ সময়ে
+  system বন্ধ করে দিতে পারে।
 - STOP bubble default লুকানো (toggle আছে); notification/app/voice
   "থামো" দিয়ে সবসময় STOP।
 

@@ -27,6 +27,12 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
 import android.webkit.DownloadListener
 import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
@@ -74,12 +80,22 @@ class MainActivity : Activity() {
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
-    private var live: GeminiLiveClient? = null
+    private var live: GeminiLiveClient?
+        get() = AgentBus.liveClient
+        set(v) { AgentBus.liveClient = v }
+    private var pendingSitePermission: PermissionRequest? = null
+    private var pendingGeo: Pair<String, GeolocationPermissions.Callback>? = null
     @Volatile private var lastElements: List<JSONObject> = emptyList()
     @Volatile private var lastSensitive = false
     @Volatile private var pinnedView: WebView? = null
     @Volatile private var approvalDialog: AlertDialog? = null
     private fun agentView(): WebView = pinnedView ?: webView
+    private val defaultUa: String by lazy {
+        WebSettings.getDefaultUserAgent(this)
+            .replace("; wv", "").replace("Version/4.0 ", "")
+    }
+    private var customView: View? = null
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
 
     private val webView: WebView get() = tabs[currentTab]
 
@@ -96,6 +112,9 @@ class MainActivity : Activity() {
         else restored.take(10).forEachIndexed { i, u -> newTab(u, switch = i == 0) }
         if (startUrl != null && restored.isNotEmpty()) newTab(startUrl, switch = true)
         AgentBus.onStop = { main.post { log("🛑 STOP") } }
+        AgentBus.onStopLive = { main.post { live?.stop() } }
+        AgentBus.onServiceError = { msg -> main.post { log("❌ $msg") } }
+        live?.let { bindLiveCallbacks(it) } // rebind after activity recreation
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7)
@@ -213,7 +232,7 @@ class MainActivity : Activity() {
         col.addView(label("Gemini Live voice (gemini-4-live, editable model নাম ⚙-এ বদলানো যায় না — default স্থায়ী)"))
         val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         row2.addView(btn("🎙 Live শুরু") { startLive() })
-        row2.addView(btn("Live বন্ধ") { live?.stop(); log("Live বন্ধ") })
+        row2.addView(btn("Live বন্ধ") { stopLive() })
         col.addView(row2)
 
         col.addView(label("Browser সেটিং"))
@@ -268,6 +287,9 @@ class MainActivity : Activity() {
 
     private fun toast(msg: String) = main.post { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
 
+    private fun canPrompt(view: WebView?): Boolean =
+        !isFinishing && !isDestroyed && (view == null || tabs.getOrNull(currentTab) == view)
+
     // ---------- Browser ----------
     @SuppressLint("SetJavaScriptEnabled")
     private fun applySettings(wv: WebView) {
@@ -284,12 +306,27 @@ class MainActivity : Activity() {
             loadWithOverviewMode = true
             useWideViewPort = true
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            setSupportZoom(true)
+            mediaPlaybackRequiresUserGesture = false
+            loadsImagesAutomatically = true
+            blockNetworkImage = false
+            cacheMode = WebSettings.LOAD_DEFAULT
+            setGeolocationEnabled(true)
+            if (Build.VERSION.SDK_INT >= 33) {
+                @Suppress("DEPRECATION") isAlgorithmicDarkeningAllowed = true
+            }
             @Suppress("DEPRECATION") savePassword = false
             @Suppress("DEPRECATION") saveFormData = false
             if (Build.VERSION.SDK_INT >= 26) safeBrowsingEnabled = true
+            // Closest to real Chrome: same Chromium engine (system WebView),
+            // minus the "; wv" embedded marker that makes sites serve a
+            // stripped page. (Google OAuth still detects embedded WebView —
+            // login handoff to real Chrome stays, no bypass claim.)
             userAgentString = if (settings.desktopMode)
-                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
-            else null
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" +
+                    (Regex("Chrome/([0-9.]+)").find(defaultUa)?.groupValues?.get(1) ?: "131.0.0.0") +
+                    " Safari/537.36"
+            else defaultUa
         }
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, settings.thirdPartyCookies)
@@ -320,9 +357,39 @@ class MainActivity : Activity() {
                 saveSession()
             }
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
-                handler.cancel()
-                toast("SSL সমস্যা — site আটকানো হলো")
-                log("SSL error, navigation বাতিল: ${error.url}")
+                // Chrome-style warning: user decides, agent never proceeds alone.
+                main.post {
+                    if (!canPrompt(view)) { handler.cancel(); return@post }
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("⚠ SSL সতর্কতা")
+                        .setMessage("এই site-এর certificate-এ সমস্যা:\n${error.url}\n\nঝুঁকি বুঝে নিজে সিদ্ধান্ত নিন।")
+                        .setPositiveButton("তবু যান") { _, _ -> handler.proceed() }
+                        .setNegativeButton("ফিরে যান") { _, _ -> handler.cancel() }
+                        .setOnCancelListener { handler.cancel() }
+                        .show()
+                }
+            }
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (request.isForMainFrame) {
+                    log("Page load ব্যর্থ: ${error.description} — reload করে দেখুন")
+                    if (view == webView) progress.visibility = View.GONE
+                }
+            }
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                log("Page engine crash — tab আবার তৈরি হচ্ছে")
+                val idx = tabs.indexOf(view)
+                if (idx >= 0) {
+                    val url = view.url ?: "https://www.google.com"
+                    val wasPinned = pinnedView == view
+                    tabs.removeAt(idx)
+                    try { view.destroy() } catch (_: Exception) {}
+                    val replacement = newTab(url, switch = false)
+                    tabs.remove(replacement); tabs.add(idx, replacement)
+                    if (wasPinned) pinnedView = replacement
+                    if (idx == currentTab) switchTab(idx)
+                    updateTabButton()
+                }
+                return true
             }
         }
         wv.webChromeClient = object : WebChromeClient() {
@@ -342,6 +409,112 @@ class MainActivity : Activity() {
                 transport.webView = popup
                 resultMsg.sendToTarget()
                 log("Popup/login window নতুন tab-এ খুলল")
+                return true
+            }
+            override fun onShowCustomView(view: View, callback: WebChromeClient.CustomViewCallback) {
+                if (customView != null) onHideCustomView()
+                customView = view; customViewCallback = callback
+                webContainer.addView(view, FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            }
+            override fun onHideCustomView() {
+                customView?.let { webContainer.removeView(it) }
+                customView = null
+                customViewCallback?.onCustomViewHidden(); customViewCallback = null
+            }
+            override fun onPermissionRequest(request: PermissionRequest) {
+                // Site camera/mic: user approves + OS permission, never agent.
+                main.post {
+                    if (!canPrompt(wv)) { request.deny(); return@post }
+                    val wanted = request.resources.filter {
+                        it == PermissionRequest.RESOURCE_AUDIO_CAPTURE ||
+                            it == PermissionRequest.RESOURCE_VIDEO_CAPTURE
+                    }.toTypedArray()
+                    if (wanted.isEmpty()) { request.deny(); return@post }
+                    val labels = wanted.joinToString(", ") {
+                        if (it == PermissionRequest.RESOURCE_VIDEO_CAPTURE) "camera" else "microphone"
+                    }
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Site অনুমতি চায়")
+                        .setMessage("${request.origin.scheme}://${request.origin.host} চায়: $labels")
+                        .setPositiveButton("দিলাম") { _, _ ->
+                            val osPerms = wanted.map {
+                                if (it == PermissionRequest.RESOURCE_VIDEO_CAPTURE)
+                                    Manifest.permission.CAMERA else Manifest.permission.RECORD_AUDIO
+                            }.filter {
+                                checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+                            }.toTypedArray()
+                            if (osPerms.isEmpty()) request.grant(wanted)
+                            else {
+                                pendingSitePermission = request
+                                requestPermissions(osPerms, 61)
+                            }
+                        }
+                        .setNegativeButton("না") { _, _ -> request.deny() }
+                        .setOnCancelListener { request.deny() }
+                        .show()
+                }
+            }
+            override fun onGeolocationPermissionsShowPrompt(
+                origin: String, callback: GeolocationPermissions.Callback) {
+                main.post {
+                    if (!canPrompt(wv)) { callback.invoke(origin, false, false); return@post }
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Location অনুমতি")
+                        .setMessage("$origin আপনার location চায়")
+                        .setPositiveButton("দিলাম") { _, _ ->
+                            if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
+                                PackageManager.PERMISSION_GRANTED ||
+                                checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) ==
+                                PackageManager.PERMISSION_GRANTED) {
+                                callback.invoke(origin, true, false)
+                            } else {
+                                pendingGeo = origin to callback
+                                requestPermissions(arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION), 62)
+                            }
+                        }
+                        .setNegativeButton("না") { _, _ -> callback.invoke(origin, false, false) }
+                        .setOnCancelListener { callback.invoke(origin, false, false) }
+                        .show()
+                }
+            }
+            override fun onJsAlert(view: WebView, url: String, message: String, result: JsResult): Boolean {
+                main.post {
+                    if (!canPrompt(view)) { result.cancel(); return@post }
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle(try { Uri.parse(url).host ?: url } catch (_: Exception) { url })
+                        .setMessage(message.take(500))
+                        .setPositiveButton("OK") { _, _ -> result.confirm() }
+                        .setOnCancelListener { result.cancel() }.show()
+                }
+                return true
+            }
+            override fun onJsConfirm(view: WebView, url: String, message: String, result: JsResult): Boolean {
+                main.post {
+                    if (!canPrompt(view)) { result.cancel(); return@post }
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle(try { Uri.parse(url).host ?: url } catch (_: Exception) { url })
+                        .setMessage(message.take(500))
+                        .setPositiveButton("OK") { _, _ -> result.confirm() }
+                        .setNegativeButton("বাতিল") { _, _ -> result.cancel() }
+                        .setOnCancelListener { result.cancel() }.show()
+                }
+                return true
+            }
+            override fun onJsPrompt(view: WebView, url: String, message: String,
+                defaultValue: String?, result: JsPromptResult): Boolean {
+                main.post {
+                    if (!canPrompt(view)) { result.cancel(); return@post }
+                    val input = EditText(this@MainActivity).apply { setText(defaultValue ?: "") }
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle(try { Uri.parse(url).host ?: url } catch (_: Exception) { url })
+                        .setMessage(message.take(300)).setView(input)
+                        .setPositiveButton("OK") { _, _ -> result.confirm(input.text.toString()) }
+                        .setNegativeButton("বাতিল") { _, _ -> result.cancel() }
+                        .setOnCancelListener { result.cancel() }.show()
+                }
                 return true
             }
             override fun onCloseWindow(window: WebView) {
@@ -365,6 +538,23 @@ class MainActivity : Activity() {
                 }
             }
         }
+        wv.setOnLongClickListener {
+            val hit = wv.hitTestResult
+            val extra = hit.extra
+            if ((hit.type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                    hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) && extra != null) {
+                AlertDialog.Builder(this).setTitle(extra.take(80))
+                    .setItems(arrayOf("নতুন tab-এ খুলুন", "Link copy করুন")) { _, which ->
+                        if (which == 0) Pure.normalizeUrl(extra)?.let { newTab(it, switch = true) }
+                        else {
+                            val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("link", extra))
+                            toast("Link copy হয়েছে")
+                        }
+                    }.show()
+                true
+            } else false
+        }
         wv.setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             handleDownload(url, userAgent, contentDisposition, mimeType)
         })
@@ -377,6 +567,10 @@ class MainActivity : Activity() {
 
     private fun switchTab(index: Int) {
         if (index !in tabs.indices) return
+        if (customView != null) {
+            customView?.let { webContainer.removeView(it) }; customView = null
+            customViewCallback?.onCustomViewHidden(); customViewCallback = null
+        }
         currentTab = index
         webContainer.removeAllViews()
         val wv = tabs[index]
@@ -532,6 +726,28 @@ class MainActivity : Activity() {
             .putString("tabs", urls.joinToString("\n")).apply()
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        val granted = grantResults.isNotEmpty() &&
+            grantResults.all { it == PackageManager.PERMISSION_GRANTED }
+        when (requestCode) {
+            61 -> {
+                val req = pendingSitePermission; pendingSitePermission = null
+                if (req != null) {
+                    if (granted) req.grant(req.resources.filter {
+                        it == PermissionRequest.RESOURCE_AUDIO_CAPTURE ||
+                            it == PermissionRequest.RESOURCE_VIDEO_CAPTURE
+                    }.toTypedArray()) else req.deny()
+                }
+            }
+            62 -> {
+                val pending = pendingGeo; pendingGeo = null
+                pending?.let { (origin, cb) -> cb.invoke(origin, granted, false) }
+            }
+        }
+    }
+
     @Deprecated("legacy file chooser")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -551,6 +767,11 @@ class MainActivity : Activity() {
 
     @Deprecated("back handling")
     override fun onBackPressed() {
+        if (customView != null) {
+            customView?.let { webContainer.removeView(it) }; customView = null
+            customViewCallback?.onCustomViewHidden(); customViewCallback = null
+            return
+        }
         if (panel.visibility == View.VISIBLE) { panel.visibility = View.GONE; return }
         if (tabs.isNotEmpty()) {
             if (webView.canGoBack()) { webView.goBack(); return }
@@ -558,9 +779,25 @@ class MainActivity : Activity() {
         super.onBackPressed()
     }
 
+    override fun onPause() {
+        super.onPause()
+        saveSession(); CookieManager.getInstance().flush()
+        // Background voice/agent: keep page JS timers running so the agent
+        // loop and DOM reads still work while another app is in front.
+        tabs.forEach { wv ->
+            try {
+                if (wv == pinnedView || (AgentBus.liveActive && wv == tabs.getOrNull(currentTab)))
+                    wv.onResume() else wv.onPause()
+            } catch (_: Exception) {}
+        }
+    }
+
     override fun onDestroy() {
         saveSession(); CookieManager.getInstance().flush()
-        live?.stop(); recognizer?.destroy(); tts?.shutdown()
+        if (isFinishing) {
+            live?.stop(); AgentBus.liveActive = false; syncService()
+        }
+        recognizer?.destroy(); tts?.shutdown()
         tabs.forEach { it.destroy() }
         super.onDestroy()
     }
@@ -671,9 +908,17 @@ class MainActivity : Activity() {
 
     private fun stopAgent() {
         AgentBus.requestStop()
+        AgentBus.taskActive = false
         main.post { approvalDialog?.dismiss(); approvalDialog = null }
-        try { stopService(Intent(this, AgentService::class.java)) } catch (e: Exception) { }
+        syncService() // keeps Live mic FGS, drops task claim
         log("🛑 STOP চাপা হয়েছে")
+    }
+
+    private fun stopLive() {
+        live?.stop()
+        AgentBus.liveActive = false
+        syncService() // downgrades mic type if a task continues
+        log("Live বন্ধ (mic off)")
     }
 
     fun runAgent(goalRaw: String): String {
@@ -682,8 +927,11 @@ class MainActivity : Activity() {
         if (!agentRunning.compareAndSet(false, true)) return "আগের কাজ চলছে — আগে STOP করুন"
         AgentBus.reset()
         pinnedView = webView
+        AgentBus.taskActive = true
         try {
-            startForegroundService(Intent(this, AgentService::class.java))
+            if (AgentBus.onServiceSync != null) AgentBus.onServiceSync?.invoke()
+            else startForegroundService(Intent(this, AgentService::class.java)
+                .setAction(AgentService.ACTION_TASK))
         } catch (e: Exception) { log("Foreground service শুরু হয়নি: ${e.message}") }
         main.post { panel.visibility = View.VISIBLE }
         log("▶ কাজ: $goal")
@@ -698,7 +946,8 @@ class MainActivity : Activity() {
             } finally {
                 pinnedView = null
                 agentRunning.set(false)
-                try { stopService(Intent(this, AgentService::class.java)) } catch (e: Exception) { }
+                AgentBus.taskActive = false
+                main.post { syncService() }
             }
         }.start()
         return "কাজ শুরু হয়েছে"
@@ -873,6 +1122,29 @@ class MainActivity : Activity() {
         toast("বলুন…")
     }
 
+    private fun bindLiveCallbacks(client: GeminiLiveClient) {
+        client.log = { log(it) }
+        client.onState = { active, msg ->
+            log(if (active) "🎙 Live চালু" else "Live: $msg")
+            if (!active && AgentBus.liveActive) {
+                AgentBus.liveActive = false
+                main.post { syncService() }
+            }
+        }
+        client.onGoal = { goal -> main.post { goalInput.setText(goal); runAgent(goal) }; "কাজ শুরু হচ্ছে" }
+        client.onStopTask = { stopAgent() }
+        client.onTraining = { start -> if (start) { trainingScan(); "training scan done" } else "training বন্ধ" }
+    }
+
+    /** Downgrade/stop the FGS to match live/task flags, or stop it outright. */
+    private fun syncService() {
+        val sync = AgentBus.onServiceSync
+        if (sync != null) sync()
+        else if (!AgentBus.liveActive && !AgentBus.taskActive) {
+            try { stopService(Intent(this, AgentService::class.java)) } catch (_: Exception) {}
+        }
+    }
+
     private fun startLive() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 8)
@@ -884,13 +1156,27 @@ class MainActivity : Activity() {
             live = GeminiLiveClient(
                 context = this,
                 log = { log(it) },
-                onState = { active, msg -> log(if (active) "🎙 Live চালু" else "Live: $msg") },
-                onGoal = { goal -> main.post { goalInput.setText(goal); runAgent(goal) }; "কাজ শুরু হচ্ছে" },
-                onStopTask = { stopAgent() },
-                onTraining = { start -> if (start) { trainingScan(); "training scan done" } else "training বন্ধ" }
+                onState = { _, _ -> },
+                onGoal = { "কাজ শুরু হচ্ছে" },
+                onStopTask = { },
+                onTraining = { "training" }
             )
         }
+        live?.let { bindLiveCallbacks(it) }
+        // Microphone foreground service FIRST, while this activity is
+        // visible — Android 14+ only allows mic capture in background
+        // under a microphone-type FGS started from the foreground.
+        AgentBus.liveActive = true
+        try {
+            startForegroundService(Intent(this, AgentService::class.java)
+                .setAction(AgentService.ACTION_LIVE))
+        } catch (e: Exception) {
+            AgentBus.liveActive = false
+            toast("Background voice service শুরু হয়নি: ${e.message}")
+            return
+        }
         log("🎙 Gemini Live (${settings.liveModel}) — audio Google-এ যায়, free tier review হতে পারে।")
+        log("Background voice চালু: অন্য app-এ গেলেও বলতে পারবেন (notification-এ STOP আছে)।")
         live?.start(key, settings.liveModel)
     }
 
