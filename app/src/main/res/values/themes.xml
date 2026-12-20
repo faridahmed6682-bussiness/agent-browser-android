@@ -2,7 +2,21 @@
 <resources>
     <style name="Theme.AgentBrowser" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">#0B1220</item>
-        <item name="android:statusBarColor">#0B1220</item>
-        <item name="android:navigationBarColor">#0B1220</item>
+        <item name="android:statusBarColor">#0F172A</item>
+        <item name="android:navigationBarColor">#0F172A</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:colorAccent">#38BDF8</item>
+        <item name="android:textColorPrimary">#F8FAFC</item>
+        <item name="android:textColorSecondary">#94A3B8</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:alertDialogTheme">@style/Theme.AgentBrowser.Dialog</item>
+    </style>
+    <style name="Theme.AgentBrowser.Dialog" parent="android:Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">#111C30</item>
+        <item name="android:colorAccent">#38BDF8</item>
+        <item name="android:textColorPrimary">#F8FAFC</item>
+        <item name="android:textColorSecondary">#CBD5E1</item>
+        <item name="android:fontFamily">sans</item>
     </style>
 </resources>

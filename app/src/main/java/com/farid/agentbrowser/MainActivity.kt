@@ -10,6 +10,10 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.content.res.ColorStateList
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
@@ -24,6 +28,9 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.util.Base64
 import android.view.Gravity
+import android.view.inputmethod.EditorInfo
+import android.text.InputType
+import android.text.TextUtils
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -75,8 +82,20 @@ class MainActivity : Activity() {
     private lateinit var panel: ScrollView
     private lateinit var bubble: Button
     private lateinit var apiCounts: TextView
+    private lateinit var backButton: Button
+    private lateinit var fwdButton: Button
+    private lateinit var statusDot: TextView
+    private lateinit var statusText: TextView
+    private lateinit var stopButton: Button
+    private lateinit var runButton: Button
+    private lateinit var liveButton: Button
+    private lateinit var desktopBtn: Button
+    private lateinit var cookieBtn: Button
+    private lateinit var bubbleBtn: Button
 
     private val agentRunning = AtomicBoolean(false)
+    private val testRunning = AtomicBoolean(false)
+    private val trainingRunning = AtomicBoolean(false)
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
@@ -119,7 +138,8 @@ class MainActivity : Activity() {
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7)
         }
-        log("Agent Browser তৈরি। ⚙ panel-এ API key বসিয়ে test করুন, তারপর নিচে কাজ লিখুন/বলুন।")
+        idleStatus()
+        log("Agent Browser তৈরি। ⚙ Panel-এ API key বসিয়ে test করুন, তারপর নিচে কাজ লিখুন/বলুন।")
         log("Screenshot/DOM বেছে নেওয়া provider-এ যায়; password/OTP screen-এ agent থামবে।")
     }
 
@@ -131,41 +151,193 @@ class MainActivity : Activity() {
     }
 
     // ---------- UI ----------
+    // Design system: dark slate + sky accent, rounded cards/pills, 44-48dp
+    // touch targets, no extra dependencies (APK stays tiny).
+    private val cBg = 0xFF0B1220.toInt()
+    private val cSurface = 0xFF0F172A.toInt()
+    private val cCard = 0xFF111C30.toInt()
+    private val cField = 0xFF1E293B.toInt()
+    private val cStroke = 0xFF2A3A52.toInt()
+    private val cAccent = 0xFF0284C7.toInt()
+    private val cAccentBright = 0xFF38BDF8.toInt()
+    private val cDanger = 0xFFB91C1C.toInt()
+    private val cText = 0xFFF8FAFC.toInt()
+    private val cMuted = 0xFF94A3B8.toInt()
+    private val cBody = 0xFFCBD5E1.toInt()
+
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-    private fun btn(text: String, onClick: () -> Unit) = Button(this).apply {
-        this.text = text; textSize = 13f; setTextColor(Color.WHITE)
-        setBackgroundColor(0xFF1E293B.toInt())
-        setPadding(dp(8), dp(4), dp(8), dp(4))
+
+    private fun rounded(color: Int, radiusDp: Int, stroke: Int? = null): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
+            setColor(color)
+            if (stroke != null) setStroke(dp(1), stroke)
+        }
+
+    private fun ripple(color: Int, radiusDp: Int, stroke: Int? = null) = RippleDrawable(
+        ColorStateList.valueOf(0x33FFFFFF), rounded(color, radiusDp, stroke), null)
+
+    /** style: 0 secondary, 1 primary, 2 danger, 3 ghost icon */
+    private fun btn(text: String, style: Int = 0, desc: String? = null,
+                    onClick: () -> Unit) = Button(this).apply {
+        this.text = text
+        isAllCaps = false
+        textSize = if (style == 3) 17f else 14f
+        typeface = if (style == 1 || style == 2) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        setTextColor(cText)
+        background = when (style) {
+            1 -> ripple(cAccent, 14)
+            2 -> ripple(cDanger, 14)
+            3 -> ripple(Color.TRANSPARENT, 12)
+            else -> ripple(cField, 14, cStroke)
+        }
+        minWidth = 0; minimumWidth = 0
+        minHeight = dp(48); minimumHeight = dp(48)
+        stateListAnimator = null; elevation = 0f
+        setPadding(dp(14), dp(6), dp(14), dp(6))
+        if (desc != null) contentDescription = desc
         setOnClickListener { onClick() }
     }
+
+    private fun iconBtn(text: String, desc: String, onClick: () -> Unit) =
+        btn(text, 3, desc, onClick).apply {
+            setPadding(0, 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(dp(42), dp(46))
+        }
+
+    private fun field(hint: String, singleLine: Boolean = true) = EditText(this).apply {
+        this.hint = hint
+        setTextColor(cText); setHintTextColor(cMuted); textSize = 14f
+        background = rounded(cField, 16, cStroke)
+        setPadding(dp(14), dp(10), dp(14), dp(10))
+        minHeight = dp(48)
+        if (singleLine) setSingleLine(true)
+    }
+
     private fun label(text: String) = TextView(this).apply {
-        this.text = text; setTextColor(0xFFCBD5E1.toInt()); textSize = 13f
-        setPadding(0, dp(8), 0, dp(4))
+        this.text = text; setTextColor(cText); textSize = 15f
+        typeface = Typeface.DEFAULT_BOLD
+        setPadding(0, 0, 0, dp(4))
+    }
+
+    private fun desc(text: String) = TextView(this).apply {
+        this.text = text; setTextColor(cMuted); textSize = 12.5f
+        setLineSpacing(0f, 1.2f); setPadding(0, 0, 0, dp(10))
+    }
+
+    private fun card(title: String, subtitle: String? = null): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(cCard, 18, cStroke)
+            setPadding(dp(16), dp(14), dp(16), dp(16))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(12)) }
+            addView(label(title))
+            if (subtitle != null) addView(desc(subtitle))
+        }
+
+    private fun row(vararg views: View, gapDp: Int = 8): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            views.forEachIndexed { i, v ->
+                val lp = (v.layoutParams as? LinearLayout.LayoutParams)
+                    ?: LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                if (i > 0) lp.setMargins(dp(gapDp), 0, 0, 0)
+                addView(v, lp)
+            }
+        }
+
+    private fun divider() = View(this).apply {
+        setBackgroundColor(cStroke)
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
+    }
+
+    private fun setStatus(text: String, color: Int = cAccentBright) {
+        main.post {
+            if (::statusText.isInitialized) {
+                statusText.text = text
+                statusDot.setTextColor(color)
+            }
+        }
+    }
+
+    private fun idleStatus() {
+        val hasKeys = try { settings.lanes().isNotEmpty() } catch (e: Exception) { false }
+        if (hasKeys) setStatus("তৈরি — কাজ লিখুন বা 🎙 বলুন", 0xFF34D399.toInt())
+        else setStatus("⚠ API key বসান — ⚙ Panel খুলুন", 0xFFFBBF24.toInt())
+    }
+
+    private fun updateRunUi(running: Boolean) {
+        main.post {
+            if (::stopButton.isInitialized)
+                stopButton.visibility = if (running) View.VISIBLE else View.GONE
+            if (::runButton.isInitialized) {
+                runButton.isEnabled = !running
+                runButton.alpha = if (running) 0.45f else 1f
+                runButton.text = if (running) "⏳ চলছে" else "▶ কাজ"
+            }
+        }
+    }
+
+    private fun updateNavButtons() {
+        main.post {
+            if (tabs.isEmpty() || !::backButton.isInitialized) return@post
+            val canBack = webView.canGoBack(); val canFwd = webView.canGoForward()
+            backButton.isEnabled = canBack; backButton.alpha = if (canBack) 1f else 0.35f
+            fwdButton.isEnabled = canFwd; fwdButton.alpha = if (canFwd) 1f else 0.35f
+        }
+    }
+
+    private fun refreshToggles() {
+        main.post {
+            if (::desktopBtn.isInitialized)
+                desktopBtn.text = "🖥  Desktop mode — ${if (settings.desktopMode) "ON ✓" else "OFF"}"
+            if (::cookieBtn.isInitialized)
+                cookieBtn.text = "🍪  Third-party cookie — ${if (settings.thirdPartyCookies) "ON ✓" else "OFF"}"
+            if (::bubbleBtn.isInitialized)
+                bubbleBtn.text = "🫧  STOP bubble — ${if (settings.showBubble) "দেখা যাবে ✓" else "লুকানো"}"
+        }
     }
 
     private fun buildUi() {
         val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFF0B1220.toInt())
+            orientation = LinearLayout.VERTICAL; setBackgroundColor(cBg)
         }
-        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        top.addView(btn("‹") { if (webView.canGoBack()) webView.goBack() })
-        top.addView(btn("›") { if (webView.canGoForward()) webView.goForward() })
-        top.addView(btn("⟳") { webView.reload() })
-        addressBar = EditText(this).apply {
-            hint = "Site বা search লিখুন"; setTextColor(Color.WHITE)
-            setHintTextColor(0xFF94A3B8.toInt()); textSize = 14f; setSingleLine(true)
-            setBackgroundColor(0xFF1E293B.toInt()); setPadding(dp(10), dp(6), dp(10), dp(6))
+        // ---- Top browser bar (Chrome-like: nav, address pill, tabs, menu) ----
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(cSurface); setPadding(dp(4), dp(6), dp(4), dp(6))
+        }
+        backButton = iconBtn("‹", "পিছনে") { if (webView.canGoBack()) webView.goBack() }
+        fwdButton = iconBtn("›", "সামনে") { if (webView.canGoForward()) webView.goForward() }
+        top.addView(backButton); top.addView(fwdButton)
+        top.addView(iconBtn("⟳", "Reload") { webView.reload() })
+        addressBar = field("Site বা search লিখুন").apply {
+            background = rounded(cField, 24, cStroke)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            minHeight = dp(44)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            imeOptions = EditorInfo.IME_ACTION_GO
+            setSelectAllOnFocus(true)
             setOnEditorActionListener { _, _, _ -> goAddress(); true }
         }
-        top.addView(addressBar, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        top.addView(btn("Go") { goAddress() })
-        tabButton = btn("Tabs 1") { showTabs() }
+        top.addView(addressBar, LinearLayout.LayoutParams(
+            0, dp(44), 1f).apply { setMargins(dp(2), 0, dp(6), 0) })
+        tabButton = btn("▦ 1", 0, "Tabs") { showTabs() }.apply {
+            setPadding(dp(10), dp(4), dp(10), dp(4)); minHeight = dp(44); minimumHeight = dp(44)
+        }
         top.addView(tabButton)
-        top.addView(btn("☰") { showMenu() })
+        top.addView(iconBtn("☰", "Menu") { showMenu() })
         root.addView(top)
 
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100; visibility = View.GONE
+            progressTintList = ColorStateList.valueOf(cAccentBright)
+            progressBackgroundTintList = ColorStateList.valueOf(cField)
         }
         root.addView(progress, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(3)))
@@ -173,104 +345,238 @@ class MainActivity : Activity() {
         webContainer = FrameLayout(this)
         root.addView(webContainer, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        bubble = btn("STOP") { stopAgent() }.apply {
+        bubble = btn("⏹ STOP", 2, "কাজ থামান") { stopAgent() }.apply {
             visibility = if (settings.showBubble) View.VISIBLE else View.GONE
-            setBackgroundColor(0xFFB91C1C.toInt())
+            background = ripple(cDanger, 24)
         }
         webContainer.addView(bubble, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(12), dp(12)) })
+            Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(14), dp(14)) })
 
         panel = buildPanel()
         panel.visibility = View.GONE
         root.addView(panel, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(320)))
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.25f))
 
-        val agentBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        goalInput = EditText(this).apply {
-            hint = "AI-কে কাজ দিন (বাংলা/English)"; setTextColor(Color.WHITE)
-            setHintTextColor(0xFF94A3B8.toInt()); textSize = 14f
-            setBackgroundColor(0xFF1E293B.toInt()); setPadding(dp(10), dp(6), dp(10), dp(6))
+        // ---- Agent dock: status row + goal row ----
+        val dock = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setBackgroundColor(cSurface)
+            setPadding(dp(12), dp(8), dp(12), dp(12))
         }
-        agentBar.addView(goalInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        agentBar.addView(btn("🎙") { startVoice() })
-        agentBar.addView(btn("▶ কাজ") { runAgent(goalInput.text.toString()) })
-        agentBar.addView(btn("STOP") { stopAgent() }.apply { setBackgroundColor(0xFFB91C1C.toInt()) })
-        agentBar.addView(btn("⚙") {
+        statusDot = TextView(this).apply {
+            text = "●"; textSize = 13f; setTextColor(cAccentBright)
+            setPadding(0, 0, dp(6), 0)
+        }
+        statusText = TextView(this).apply {
+            text = "তৈরি"; setTextColor(cBody); textSize = 13f
+            setSingleLine(true); ellipsize = TextUtils.TruncateAt.END
+            setOnClickListener {
+                panel.visibility = View.VISIBLE
+            }
+        }
+        stopButton = btn("⏹ STOP", 2, "কাজ থামান") { stopAgent() }.apply {
+            visibility = View.GONE; minHeight = dp(42); minimumHeight = dp(42)
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+        }
+        val panelBtn = btn("⚙ Panel", 0, "Agent panel") {
             panel.visibility = if (panel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            refreshCounts(); refreshToggles()
+        }.apply {
+            minHeight = dp(42); minimumHeight = dp(42)
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+        }
+        dock.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            addView(statusDot)
+            addView(statusText, LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(stopButton, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)).apply {
+                setMargins(0, 0, dp(8), 0) })
+            addView(panelBtn, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)))
         })
-        root.addView(agentBar)
+
+        goalInput = field("AI-কে কাজ দিন — যেমন: ফেসবুক খুলে পোস্ট করো", singleLine = false).apply {
+            maxLines = 3
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEND) {
+                    runAgent(goalInput.text.toString()); true
+                } else false
+            }
+        }
+        val micBtn = btn("🎙", 0, "কথা বলে কাজ দিন") { startVoice() }.apply {
+            textSize = 18f; setPadding(dp(12), dp(6), dp(12), dp(6))
+        }
+        runButton = btn("▶ কাজ", 1, "কাজ শুরু") {
+            val r = runAgent(goalInput.text.toString())
+            if (r != "কাজ শুরু হয়েছে") toast(r)
+        }
+        dock.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, 0)
+            addView(goalInput, LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(micBtn, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(52)).apply {
+                setMargins(dp(8), 0, dp(8), 0) })
+            addView(runButton, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(52)))
+        })
+        root.addView(divider())
+        root.addView(dock)
         setContentView(root)
+        refreshToggles()
     }
 
     private fun buildPanel(): ScrollView {
         val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(8), dp(12), dp(16))
-            setBackgroundColor(0xFF0F172A.toInt())
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(20))
+            setBackgroundColor(cBg)
         }
-        col.addView(label("Log"))
-        logView = TextView(this).apply { setTextColor(0xFFE2E8F0.toInt()); textSize = 12f }
-        col.addView(logView)
-
-        col.addView(label("API key (bulk upload — প্রতি লাইনে একটা key; prefix auto-detect বা provider:key)"))
-        apiCounts = label(""); col.addView(apiCounts); refreshCounts()
-        val bulk = EditText(this).apply {
-            hint = "AIza… / gsk_… / sk-or… / nvapi-… / sambanova:… / zai:…"
-            setTextColor(Color.WHITE); setHintTextColor(0xFF94A3B8.toInt()); minLines = 3
-            setBackgroundColor(0xFF1E293B.toInt())
-        }
-        col.addView(bulk)
-        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row1.addView(btn("💾 Key সেভ") {
-            val (added, skipped) = settings.bulkAdd(bulk.text.toString())
-            bulk.setText(""); refreshCounts()
-            log("Key সেভ: $added যোগ, $skipped বাদ (duplicate/ভুল)। Key encrypted থাকে, APK/log-এ যায় না।")
+        // Bottom-sheet handle + header
+        col.addView(View(this).apply {
+            background = rounded(cStroke, 3)
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(5)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL; setMargins(0, 0, 0, dp(10)) }
         })
-        row1.addView(btn("🧪 সব API/model test") { testAll() })
-        col.addView(row1)
+        col.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(TextView(this@MainActivity).apply {
+                    text = "Agent Panel"; textSize = 19f
+                    typeface = Typeface.DEFAULT_BOLD; setTextColor(cText)
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = "Key, voice, training ও browser সেটিং"
+                    textSize = 12.5f; setTextColor(cMuted)
+                })
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(iconBtn("✕", "Panel বন্ধ") { panel.visibility = View.GONE })
+        })
+        col.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(1, dp(14)) })
 
-        col.addView(label("Gemini Live voice (gemini-4-live, editable model নাম ⚙-এ বদলানো যায় না — default স্থায়ী)"))
-        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row2.addView(btn("🎙 Live শুরু") { startLive() })
-        row2.addView(btn("Live বন্ধ") { stopLive() })
-        col.addView(row2)
+        // Log
+        val logCard = card("📋 Log", "Agent কী করছে এখানে দেখা যাবে")
+        logView = TextView(this).apply {
+            setTextColor(cBody); textSize = 12.5f; setLineSpacing(0f, 1.25f)
+            setTextIsSelectable(true)
+        }
+        logCard.addView(logView)
+        col.addView(logCard)
 
-        col.addView(label("Browser সেটিং"))
-        val row3 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row3.addView(btn("Desktop mode") {
+        // API keys
+        val apiCard = card("🔑 API key",
+            "Bulk upload — প্রতি লাইনে একটা key, prefix auto-detect বা provider:key। " +
+            "Key encrypted থাকে, APK/log-এ যায় না।")
+        apiCounts = TextView(this).apply {
+            setTextColor(cAccentBright); textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD; setPadding(0, 0, 0, dp(10))
+        }
+        apiCard.addView(apiCounts); refreshCounts()
+        val bulk = field("AIza… / gsk_… / sk-or… / nvapi-… / sambanova:… / zai:…",
+            singleLine = false).apply {
+            minLines = 3; gravity = Gravity.TOP or Gravity.START
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        apiCard.addView(bulk)
+        apiCard.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(1, dp(10)) })
+        apiCard.addView(row(
+            btn("💾 Key সেভ", 1) {
+                val (added, skipped) = settings.bulkAdd(bulk.text.toString())
+                bulk.setText(""); refreshCounts(); idleStatus()
+                log("Key সেভ: $added যোগ, $skipped বাদ (duplicate/ভুল)।")
+                toast(if (added > 0) "$added টা key সেভ হয়েছে" else "কোনো key যোগ হয়নি")
+            },
+            btn("🧪 সব API/model test") { testAll() }
+        ))
+        col.addView(apiCard)
+
+        // Gemini Live
+        val liveCard = card("🎙 Gemini Live voice",
+            "স্থায়ী default: ${settings.liveModel}। Background-এও কথা শুনবে " +
+            "(notification-এ STOP আছে)। Audio Google-এ যায়।")
+        liveButton = btn("🎙 Live শুরু", 1) { startLive() }
+        liveCard.addView(row(liveButton, btn("Live বন্ধ") { stopLive() }))
+        col.addView(liveCard)
+
+        // Browser settings (state shown on each toggle)
+        val browserCard = card("🌐 Browser সেটিং")
+        desktopBtn = btn("", 0) {
             settings.desktopMode = !settings.desktopMode
             tabs.forEach { applySettings(it); it.reload() }
-            log("Desktop mode: ${settings.desktopMode}")
-        })
-        row3.addView(btn("3rd-party cookie") {
+            refreshToggles(); log("Desktop mode: ${settings.desktopMode}")
+        }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
+        cookieBtn = btn("", 0) {
             settings.thirdPartyCookies = !settings.thirdPartyCookies
-            tabs.forEach { CookieManager.getInstance().setAcceptThirdPartyCookies(it, settings.thirdPartyCookies) }
+            tabs.forEach { CookieManager.getInstance()
+                .setAcceptThirdPartyCookies(it, settings.thirdPartyCookies) }
+            refreshToggles()
             log("Third-party cookie: ${settings.thirdPartyCookies} (default off)")
-        })
-        row3.addView(btn("STOP bubble") {
+        }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
+        bubbleBtn = btn("", 0) {
             settings.showBubble = !settings.showBubble
             bubble.visibility = if (settings.showBubble) View.VISIBLE else View.GONE
+            refreshToggles()
             log("Bubble: ${settings.showBubble} (default লুকানো; notification/voice STOP সবসময় আছে)")
-        })
-        col.addView(HorizontalScrollView(this).apply { addView(row3) })
+        }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
+        browserCard.addView(desktopBtn)
+        browserCard.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(1, dp(8)) })
+        browserCard.addView(cookieBtn)
+        browserCard.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(1, dp(8)) })
+        browserCard.addView(bubbleBtn)
+        col.addView(browserCard)
 
-        col.addView(label("Training (element-এর নাম+জায়গা save হয়; password/OTP/private লেখা/screenshot নয়)"))
-        val row4 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row4.addView(btn("🎓 Training scan") { trainingScan() })
-        row4.addView(btn("Export JSON") { exportTraining() })
-        row4.addView(btn("Training মুছুন") { training.clear(); log("Training মোছা হয়েছে") })
-        col.addView(row4)
+        // Training
+        val trainCard = card("🎓 Training",
+            "Element-এর নাম+জায়গা save হয়; password/OTP/private লেখা/screenshot নয়।")
+        trainCard.addView(btn("🎓 Training scan", 1) { trainingScan() })
+        trainCard.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(1, dp(8)) })
+        trainCard.addView(row(
+            btn("Export JSON") { exportTraining() },
+            btn("Training মুছুন") {}.apply { setTextColor(0xFFFCA5A5.toInt()) }.also { b ->
+                b.setOnClickListener {
+                    AlertDialog.Builder(this).setTitle("Training মুছবেন?")
+                        .setMessage("শেখা element-এর সব তথ্য মুছে যাবে।")
+                        .setPositiveButton("মুছুন") { _, _ ->
+                            training.clear(); log("Training মোছা হয়েছে") }
+                        .setNegativeButton("বাতিল", null).show()
+                }
+            }
+        ))
+        col.addView(trainCard)
 
-        col.addView(label("দীর্ঘ সময় কাজ"))
-        col.addView(btn("Battery optimization বন্ধ করুন (Samsung: Unrestricted)") {
+        // Long-running
+        val longCard = card("🔋 দীর্ঘ সময় কাজ",
+            "Background voice/agent থামা বন্ধ করতে battery optimization বন্ধ রাখুন।")
+        longCard.addView(btn("Battery optimization বন্ধ করুন (Samsung: Unrestricted)") {
             try {
                 startActivity(Intent(AndroidSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                     Uri.parse("package:$packageName")))
             } catch (e: Exception) {
                 startActivity(Intent(AndroidSettings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             }
+        }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL })
+        col.addView(longCard)
+
+        col.addView(TextView(this).apply {
+            text = "Screenshot/DOM বেছে নেওয়া provider-এ যায়।\n" +
+                "Password/OTP screen-এ agent থামবে, নিজে পূরণ করতে হবে।"
+            setTextColor(cMuted); textSize = 12f; gravity = Gravity.CENTER
+            setLineSpacing(0f, 1.3f); setPadding(dp(16), dp(4), dp(16), 0)
         })
-        return ScrollView(this).apply { addView(col) }
+        return ScrollView(this).apply {
+            setBackgroundColor(cBg); isFillViewport = true; addView(col)
+        }
     }
 
     private fun refreshCounts() {
@@ -280,8 +586,9 @@ class MainActivity : Activity() {
     private fun log(msg: String) {
         main.post {
             if (::logView.isInitialized) {
-                logView.text = (msg + "\n" + logView.text).take(6000)
+                logView.text = (msg + "\n" + logView.text).take(3000)
             }
+            if (msg.startsWith("ধাপ")) setStatus(msg.take(70))
         }
     }
 
@@ -350,8 +657,9 @@ class MainActivity : Activity() {
             override fun onPageFinished(view: WebView, url: String?) {
                 CookieManager.getInstance().flush()
                 if (view == webView) {
-                    addressBar.setText(url ?: "")
+                    if (!addressBar.hasFocus()) addressBar.setText(url ?: "")
                     progress.visibility = View.GONE
+                    updateNavButtons()
                 }
                 if (url != null && url.startsWith("http")) addHistory(url, view.title ?: "")
                 saveSession()
@@ -581,24 +889,28 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(12), dp(12)) })
         addressBar.setText(wv.url ?: "")
-        updateTabButton()
+        updateTabButton(); updateNavButtons()
     }
 
     private fun updateTabButton() {
-        if (::tabButton.isInitialized) tabButton.text = "Tabs ${tabs.size}"
+        if (::tabButton.isInitialized) tabButton.text = "▦ ${tabs.size}"
     }
 
     private fun closeTab(index: Int) {
         if (tabs.size <= 1) { toast("শেষ tab বন্ধ করা যাবে না"); return }
         val wv = tabs.removeAt(index)
         webContainer.removeView(wv); wv.destroy()
-        switchTab(currentTab.coerceAtMost(tabs.size - 1))
+        val next = when {
+            index < currentTab -> currentTab - 1
+            else -> currentTab.coerceAtMost(tabs.size - 1)
+        }
+        switchTab(next)
         saveSession()
     }
 
     private fun showTabs() {
         val titles = tabs.mapIndexed { i, wv ->
-            (if (i == currentTab) "● " else "○ ") + (wv.title?.take(40) ?: wv.url ?: "Tab")
+            (if (i == currentTab) "● " else "○ ") + (wv.title?.takeIf { it.isNotBlank() }?.take(40) ?: wv.url ?: "Tab")
         }.toTypedArray()
         AlertDialog.Builder(this).setTitle("Tabs")
             .setItems(titles) { _, which -> switchTab(which) }
@@ -626,7 +938,10 @@ class MainActivity : Activity() {
                     startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
                 } catch (e: Exception) { toast("Downloads খোলা গেল না") }
                 4 -> findInPage()
-                5 -> clearData()
+                5 -> AlertDialog.Builder(this).setTitle("History+cookie মুছবেন?")
+                    .setMessage("সব site থেকে logout হয়ে যাবেন।")
+                    .setPositiveButton("মুছুন") { _, _ -> clearData() }
+                    .setNegativeButton("বাতিল", null).show()
                 6 -> openInChrome()
                 7 -> panel.visibility = View.VISIBLE
             }
@@ -891,18 +1206,26 @@ class MainActivity : Activity() {
         val latch = CountDownLatch(1)
         var approved = false
         main.post {
+            pinnedView?.let { pv ->
+                val idx = tabs.indexOf(pv)
+                if (idx >= 0 && idx != currentTab) switchTab(idx)
+            }
             val dialog = AlertDialog.Builder(this)
                 .setTitle("অনুমতি দরকার")
                 .setMessage("Site: $site\nকাজ: $actionDesc\n\nএটা payment/irreversible হতে পারে। নিজে যাচাই করে অনুমতি দিন।")
                 .setPositiveButton("অনুমতি দিলাম") { _, _ -> approved = true; latch.countDown() }
                 .setNegativeButton("বাতিল") { _, _ -> latch.countDown() }
                 .setOnCancelListener { latch.countDown() }
+                .setOnDismissListener { latch.countDown() }
                 .create()
             approvalDialog = dialog
             dialog.show()
             dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.requestFocus()
         }
-        latch.await(60, TimeUnit.SECONDS)
+        if (!latch.await(60, TimeUnit.SECONDS)) {
+            main.post { approvalDialog?.dismiss(); approvalDialog = null }
+            log("⏱ অনুমতির সময় শেষ — কাজ বাতিল")
+        }
         return approved
     }
 
@@ -911,11 +1234,14 @@ class MainActivity : Activity() {
         AgentBus.taskActive = false
         main.post { approvalDialog?.dismiss(); approvalDialog = null }
         syncService() // keeps Live mic FGS, drops task claim
+        updateRunUi(false); setStatus("🛑 থামানো হয়েছে", 0xFFFBBF24.toInt())
         log("🛑 STOP চাপা হয়েছে")
     }
 
     private fun stopLive() {
         live?.stop()
+        main.post { if (::liveButton.isInitialized) liveButton.text = "🎙 Live শুরু" }
+        idleStatus()
         AgentBus.liveActive = false
         syncService() // downgrades mic type if a task continues
         log("Live বন্ধ (mic off)")
@@ -934,6 +1260,7 @@ class MainActivity : Activity() {
                 .setAction(AgentService.ACTION_TASK))
         } catch (e: Exception) { log("Foreground service শুরু হয়নি: ${e.message}") }
         main.post { panel.visibility = View.VISIBLE }
+        updateRunUi(true); setStatus("▶ কাজ চলছে: ${goal.take(50)}")
         log("▶ কাজ: $goal")
         Thread {
             try {
@@ -946,6 +1273,7 @@ class MainActivity : Activity() {
             } finally {
                 pinnedView = null
                 agentRunning.set(false)
+                updateRunUi(false); idleStatus()
                 AgentBus.taskActive = false
                 main.post { syncService() }
             }
@@ -1097,7 +1425,7 @@ class MainActivity : Activity() {
               '<path d="M4 2 L20 12 L13 13 L16 21 L13 22 L10 14 L5 19 Z" '+
               'fill="#38bdf8" stroke="#fff" stroke-width="1.6"/></svg>'+
               '<div id="ab-pointer-label" style="position:absolute;left:26px;top:22px;'+
-              'background:#0ea5e9;color:#fff;font:12px sans-serif;padding:2px 8px;'+
+              'background:#0369a1;color:#fff;font:12px sans-serif;padding:2px 8px;'+
               'border-radius:10px;white-space:nowrap;max-width:180px;overflow:hidden"></div>';
             document.documentElement.appendChild(p);
           }
@@ -1171,8 +1499,11 @@ class MainActivity : Activity() {
                     if (text.contains("থামো") || text.equals("stop", true)) stopAgent()
                     else { goalInput.setText(text); runAgent(text) }
                 }
-                override fun onError(error: Int) { log("Voice error: $error") }
-                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onError(error: Int) {
+                    log("Voice error: $error"); idleStatus()
+                    toast("শোনা গেল না — আবার বলুন বা লিখুন")
+                }
+                override fun onReadyForSpeech(params: Bundle?) { setStatus("🎙 শুনছি… বলুন", 0xFF34D399.toInt()) }
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
@@ -1194,7 +1525,11 @@ class MainActivity : Activity() {
             log(if (active) "🎙 Live চালু" else "Live: $msg")
             if (!active && AgentBus.liveActive) {
                 AgentBus.liveActive = false
-                main.post { syncService() }
+                main.post {
+                    syncService()
+                    if (::liveButton.isInitialized) liveButton.text = "🎙 Live শুরু"
+                }
+                idleStatus()
             }
         }
         client.onGoal = { goal -> main.post { goalInput.setText(goal); runAgent(goal) }; "কাজ শুরু হচ্ছে" }
@@ -1243,19 +1578,23 @@ class MainActivity : Activity() {
         }
         log("🎙 Gemini Live (${settings.liveModel}) — audio Google-এ যায়, free tier review হতে পারে।")
         log("Background voice চালু: অন্য app-এ গেলেও বলতে পারবেন (notification-এ STOP আছে)।")
+        main.post { if (::liveButton.isInitialized) liveButton.text = "🎙 Live চলছে ✓" }
+        setStatus("🎙 Live চালু — বলুন", 0xFF34D399.toInt())
         live?.start(key, settings.liveModel)
     }
 
     // ---------- Training / test ----------
     private fun trainingScan(): String {
+        if (!trainingRunning.compareAndSet(false, true)) return "training চলছে"
         Thread {
             val snap = snapshot()
-            if (snap == null) { log("Training: page পড়া গেল না"); return@Thread }
+            if (snap == null) { trainingRunning.set(false); log("Training: page পড়া গেল না"); return@Thread }
             val host = try { Uri.parse(snap.optString("url")).host ?: "" } catch (e: Exception) { "" }
-            if (host.isBlank()) { log("Training: host নেই"); return@Thread }
+            if (host.isBlank()) { trainingRunning.set(false); log("Training: host নেই"); return@Thread }
             val entries = lastElements.filter { !it.optBoolean("sensitive") }.map {
                 "\"${it.optString("text")}\" <${it.optString("tag")}> @${it.optInt("x")},${it.optInt("y")}"
             }
+            trainingRunning.set(false)
             training.save(host, entries)
             log("🎓 Training save: $host — ${entries.size} element (private লেখা/screenshot নয়)")
         }.start()
@@ -1274,8 +1613,9 @@ class MainActivity : Activity() {
     }
 
     private fun testAll() {
+        if (!testRunning.compareAndSet(false, true)) { toast("Test চলছে…"); return }
         val lanes = settings.lanes()
-        if (lanes.isEmpty()) { toast("আগে API key বসান"); return }
+        if (lanes.isEmpty()) { testRunning.set(false); toast("আগে API key বসান"); return }
         panel.visibility = View.VISIBLE
         log("🧪 Test শুরু: ${lanes.size} lane (page-এর কিছু পাঠানো হচ্ছে না)")
         Thread {
@@ -1286,6 +1626,7 @@ class MainActivity : Activity() {
                 log("${if (result == "OK") "✓" else "✗"} ${lane.label}: $result")
             }
             log("🧪 Test শেষ: $ok/${lanes.size} lane উত্তর দিয়েছে")
+            testRunning.set(false); idleStatus()
         }.start()
     }
 }
