@@ -158,7 +158,7 @@ class MainActivity : Activity() {
     private val cCard = 0xFF111C30.toInt()
     private val cField = 0xFF1E293B.toInt()
     private val cStroke = 0xFF2A3A52.toInt()
-    private val cAccent = 0xFF0284C7.toInt()
+    private val cAccent = 0xFF0369A1.toInt()
     private val cAccentBright = 0xFF38BDF8.toInt()
     private val cDanger = 0xFFB91C1C.toInt()
     private val cText = 0xFFF8FAFC.toInt()
@@ -203,7 +203,7 @@ class MainActivity : Activity() {
     private fun iconBtn(text: String, desc: String, onClick: () -> Unit) =
         btn(text, 3, desc, onClick).apply {
             setPadding(0, 0, 0, 0)
-            layoutParams = LinearLayout.LayoutParams(dp(42), dp(46))
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
         }
 
     private fun field(hint: String, singleLine: Boolean = true) = EditText(this).apply {
@@ -368,7 +368,8 @@ class MainActivity : Activity() {
             setPadding(0, 0, dp(6), 0)
         }
         statusText = TextView(this).apply {
-            text = "তৈরি"; setTextColor(cBody); textSize = 13f
+            text = "তৈরি"; setTextColor(cBody); textSize = 14f
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             setSingleLine(true); ellipsize = TextUtils.TruncateAt.END
             setOnClickListener {
                 panel.visibility = View.VISIBLE
@@ -994,7 +995,7 @@ class MainActivity : Activity() {
         CookieManager.getInstance().flush()
         tabs.forEach { it.clearCache(true); it.clearHistory() }
         android.webkit.WebStorage.getInstance().deleteAllData()
-        getSharedPreferences("ab_history", MODE_PRIVATE).edit().clear().apply()
+        getSharedPreferences("ab_history", MODE_PRIVATE).edit().remove("history").apply()
         toast("History ও cookie মোছা হয়েছে")
     }
 
@@ -1240,7 +1241,7 @@ class MainActivity : Activity() {
     }
 
     private fun stopAgent() {
-        AgentBus.requestStop()
+        AgentBus.stopRequested = true
         modelClient.cancelActive()
         main.post { approvalDialog?.dismiss(); approvalDialog = null }
         setStatus("🛑 থামানো হচ্ছে…", 0xFFFBBF24.toInt())
@@ -1269,7 +1270,6 @@ class MainActivity : Activity() {
             else startForegroundService(Intent(this, AgentService::class.java)
                 .setAction(AgentService.ACTION_TASK))
         } catch (e: Exception) { log("Foreground service শুরু হয়নি: ${e.message}") }
-        main.post { panel.visibility = View.VISIBLE }
         updateRunUi(true); setStatus("▶ কাজ চলছে: ${goal.take(50)}")
         log("▶ কাজ: $goal")
         Thread {
