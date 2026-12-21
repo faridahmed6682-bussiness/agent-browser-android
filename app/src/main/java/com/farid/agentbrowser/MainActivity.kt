@@ -130,7 +130,7 @@ class MainActivity : Activity() {
         if (restored.isEmpty()) newTab(startUrl ?: "https://www.google.com", switch = true)
         else restored.take(10).forEachIndexed { i, u -> newTab(u, switch = i == 0) }
         if (startUrl != null && restored.isNotEmpty()) newTab(startUrl, switch = true)
-        AgentBus.onStop = { main.post { log("🛑 STOP") } }
+        AgentBus.onStop = { main.post { stopAgent() } }
         AgentBus.onStopLive = { main.post { live?.stop() } }
         AgentBus.onServiceError = { msg -> main.post { log("❌ $msg") } }
         live?.let { bindLiveCallbacks(it) } // rebind after activity recreation
@@ -927,23 +927,32 @@ class MainActivity : Activity() {
 
     private fun showMenu() {
         val items = arrayOf(
-            "⭐ Bookmark যোগ", "Bookmarks", "History", "⬇ Downloads folder",
-            "🔍 Page-এ খুঁজুন", "History+cookie মুছুন", "🌐 এই page Chrome-এ খুলুন (login)", "⚙ Agent panel")
+            "＋ নতুন tab", "⭐ Bookmark যোগ", "Bookmarks", "History", "⬇ Downloads folder",
+            "🔍 Page-এ খুঁজুন", "↗ Share", "🖥 Desktop mode ${if (settings.desktopMode) "বন্ধ" else "চালু"}",
+            "🔎 Zoom বাড়ান", "🔍 Zoom কমান", "History+cookie মুছুন", "🌐 এই page Chrome-এ খুলুন (login)", "⚙ Agent panel")
         AlertDialog.Builder(this).setTitle("Menu").setItems(items) { _, which ->
             when (which) {
-                0 -> { addBookmark(webView.url ?: "", webView.title ?: ""); toast("Bookmark সেভ") }
-                1 -> showList("Bookmarks", bookmarks()) { webView.loadUrl(it) }
-                2 -> showList("History", history()) { webView.loadUrl(it) }
-                3 -> try {
+                0 -> newTab("https://www.google.com", true)
+                1 -> { addBookmark(webView.url ?: "", webView.title ?: ""); toast("Bookmark সেভ") }
+                2 -> showList("Bookmarks", bookmarks()) { webView.loadUrl(it) }
+                3 -> showList("History", history()) { webView.loadUrl(it) }
+                4 -> try {
                     startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
                 } catch (e: Exception) { toast("Downloads খোলা গেল না") }
-                4 -> findInPage()
-                5 -> AlertDialog.Builder(this).setTitle("History+cookie মুছবেন?")
+                5 -> findInPage()
+                6 -> try { startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"; putExtra(Intent.EXTRA_TEXT, webView.url ?: "") }, "Share")) }
+                    catch (e: Exception) { toast("Share করা গেল না") }
+                7 -> { settings.desktopMode = !settings.desktopMode
+                    tabs.forEach { applySettings(it); it.reload() }; refreshToggles() }
+                8 -> webView.zoomIn()
+                9 -> webView.zoomOut()
+                10 -> AlertDialog.Builder(this).setTitle("History+cookie মুছবেন?")
                     .setMessage("সব site থেকে logout হয়ে যাবেন।")
                     .setPositiveButton("মুছুন") { _, _ -> clearData() }
                     .setNegativeButton("বাতিল", null).show()
-                6 -> openInChrome()
-                7 -> panel.visibility = View.VISIBLE
+                11 -> openInChrome()
+                12 -> panel.visibility = View.VISIBLE
             }
         }.show()
     }
@@ -1150,16 +1159,16 @@ class MainActivity : Activity() {
             var ac=(el.getAttribute('autocomplete')||'').toLowerCase();
             var nm=(el.getAttribute('name')||'')+' '+(el.id||'');
             var label=(el.innerText||el.value&&type==='submit'&&el.value||el.getAttribute('aria-label')||el.getAttribute('placeholder')||el.getAttribute('title')||'').replace(/\\s+/g,' ').trim().slice(0,80);
-            var sens=(type==='password'||ac.indexOf('password')>=0||ac.indexOf('one-time')>=0||ac.indexOf('cc-')>=0||/otp|pin|cvv|card|verification|\bcode\b/i.test(nm+' '+label)||label.indexOf('কোড')>=0||label.indexOf('কার্ড')>=0);
+            var sens=(type==='password'||ac.indexOf('password')>=0||ac.indexOf('one-time')>=0||ac.indexOf('cc-')>=0||/otp|pin|cvv|card|verification|passcode|authcode|code\d|one-time|cc-|current-password|new-password|password/i.test(nm+' '+label+' '+ac)||/কোড|কার্ড|ওটিপি|পাসওয়ার্ড|পিন/.test(label));
             if(sens) sensitive=true;
             el.setAttribute('data-ab-i', i);
             els.push({i:i,tag:el.tagName.toLowerCase(),type:type,text:sens?'[sensitive field]':label,
               x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2),
-              submit:(type==='submit'||(el.tagName==='BUTTON'&&type===''&&!!el.form)),sensitive:sens});
+              href:(el.getAttribute('href')||(el.form?el.form.getAttribute('action')||'':'')).slice(0,200),submit:(type==='submit'||(el.tagName==='BUTTON'&&type===''&&!!el.form)),sensitive:sens});
             i++;
           }
           return JSON.stringify({url:location.href,title:document.title,sensitive:sensitive,
-            text:(document.body?document.body.innerText:'').replace(/\\s+/g,' ').slice(0,2500),elements:els});
+            text:(document.body?document.body.innerText:'').replace(/\\s+/g,' ').slice(0,8000),elements:els});
         })()
     """.trimIndent()
 
@@ -1171,7 +1180,7 @@ class MainActivity : Activity() {
             val arr = json.optJSONArray("elements")
             lastElements = if (arr == null) emptyList()
                 else (0 until arr.length()).map { arr.getJSONObject(it) }
-            lastSensitive = json.optBoolean("sensitive")
+            lastSensitive = json.optBoolean("sensitive") || Pure.containsSecret(json.optString("text"))
             json
         } catch (e: Exception) { null }
     }
@@ -1218,6 +1227,7 @@ class MainActivity : Activity() {
                 .setOnCancelListener { latch.countDown() }
                 .setOnDismissListener { latch.countDown() }
                 .create()
+            if (AgentBus.stopRequested) { latch.countDown(); return@post }
             approvalDialog = dialog
             dialog.show()
             dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.requestFocus()
@@ -1231,10 +1241,9 @@ class MainActivity : Activity() {
 
     private fun stopAgent() {
         AgentBus.requestStop()
-        AgentBus.taskActive = false
+        modelClient.cancelActive()
         main.post { approvalDialog?.dismiss(); approvalDialog = null }
-        syncService() // keeps Live mic FGS, drops task claim
-        updateRunUi(false); setStatus("🛑 থামানো হয়েছে", 0xFFFBBF24.toInt())
+        setStatus("🛑 থামানো হচ্ছে…", 0xFFFBBF24.toInt())
         log("🛑 STOP চাপা হয়েছে")
     }
 
@@ -1250,6 +1259,7 @@ class MainActivity : Activity() {
     fun runAgent(goalRaw: String): String {
         val goal = goalRaw.trim()
         if (goal.isEmpty()) return "কাজ খালি"
+        if (Pure.containsSecret(goal)) return "OTP/password কাজে লিখবেন না — নিজে পূরণ করুন"
         if (!agentRunning.compareAndSet(false, true)) return "আগের কাজ চলছে — আগে STOP করুন"
         AgentBus.reset()
         pinnedView = webView
@@ -1319,14 +1329,15 @@ class MainActivity : Activity() {
                 append("URL: ").append(url.substringBefore('?').substringBefore('#')).append("\nTitle: ").append(snap.optString("title")).append("\n")
                 if (trained.isNotBlank()) append("Training (আগে শেখা element):\n").append(trained).append("\n")
                 append("Elements:\n").append(elementsText).append("\n")
-                append("Page text: ").append(Pure.redactForTraining(snap.optString("text").take(1800)))
+                append("Page text: ").append(Pure.redact(snap.optString("text"), 6000))
             }
             val reply = modelClient.callWithFailover(
                 lanes, system, prompt, screenshotB64(),
                 { AgentBus.stopRequested }) { log(it) }
+            if (AgentBus.stopRequested) throw InterruptedException()
             val action = ActionParser.parse(reply)
             if (action == null) {
-                log("Model-এর উত্তর বোঝা গেল না, আবার চেষ্টা: ${reply.take(80)}")
+                log("Model-এর উত্তর বোঝা গেল না, আবার চেষ্টা")
                 Thread.sleep(800); continue
             }
             val signature = action.action + ":" + action.index + ":" + action.text + ":" + url
@@ -1353,7 +1364,7 @@ class MainActivity : Activity() {
                     val targetHost = try { Uri.parse(target).host ?: "" } catch (e: Exception) { "" }
                     val sensitivePath = listOf("delete", "transfer", "pay", "confirm", "order")
                         .any { target.lowercase().contains(it) }
-                    if ((targetHost != host || sensitivePath) &&
+                    if (sensitivePath &&
                         !askApproval("Navigate: ${target.take(120)}", targetHost)) {
                         log("🚫 Navigate অনুমতি দেওয়া হয়নি"); return
                     }
@@ -1367,8 +1378,8 @@ class MainActivity : Activity() {
                         return
                     }
                     val elText = el.optString("text")
-                    if (Pure.needsApproval(elText, url, action.action, el.optBoolean("submit"))) {
-                        val ok = askApproval("${action.action} \"$elText\" — ${action.reason}", host)
+                    if (Pure.needsApproval(elText + " " + el.optString("href"), url, action.action, el.optBoolean("submit"))) {
+                        val ok = askApproval("${action.action} \"$elText\" ${el.optString("href")} — ${action.reason}", host)
                         if (!ok) { log("🚫 অনুমতি দেওয়া হয়নি — কাজ থামল"); return }
                     }
                     if (AgentBus.stopRequested) throw InterruptedException()
@@ -1389,7 +1400,7 @@ class MainActivity : Activity() {
                             "if(!e)return 'missing';" +
                             "var t=(e.getAttribute('type')||'').toLowerCase();" +
                             "var nm2=(e.getAttribute('name')||'')+' '+(e.id||'')+' '+(e.getAttribute('autocomplete')||'');" +
-                            "if(t==='password'||/otp|pin|cvv|card|verification|\\bcode\\b/i.test(nm2))return 'sensitive';" +
+                            "if(t==='password'||/otp|pin|cvv|card|verification|passcode|authcode|code\\d|one-time|cc-|password/i.test(nm2))return 'sensitive';" +
                             "e.focus();" +
                             "var setter=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value')||" +
                             "Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value');" +

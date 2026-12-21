@@ -20,6 +20,8 @@ class ModelClient {
         .followRedirects(false)
         .build()
     private val cooldownUntil = HashMap<String, Long>()
+    @Volatile private var activeCall: okhttp3.Call? = null
+    fun cancelActive() { activeCall?.cancel() }
 
     private fun laneId(l: Lane) = l.baseUrl + "|" + l.model + "|" + l.apiKey.hashCode()
 
@@ -80,7 +82,8 @@ class ModelClient {
             .header("Content-Type", "application/json")
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
-        http.newCall(req).execute().use { resp ->
+        val call = http.newCall(req); activeCall = call
+        try { call.execute().use { resp ->
             val text = resp.body?.string() ?: ""
             if (!resp.isSuccessful) {
                 // Never echo response bodies that might contain key material.
@@ -103,6 +106,6 @@ class ModelClient {
                 }
                 else -> ""
             }
-        }
+        } } finally { if (activeCall === call) activeCall = null }
     }
 }

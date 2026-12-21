@@ -66,7 +66,7 @@ object Pure {
     private val sensitiveWords = listOf(
         "pay", "payment", "buy", "order", "checkout", "purchase", "send money", "transfer",
         "delete", "remove account", "install", "bkash", "nagad", "rocket", "bank", "card",
-        "পেমেন্ট", "কিনুন", "অর্ডার", "টাকা পাঠান", "বিকাশ", "নগদ", "মুছে", "ডিলিট", "পোস্ট করুন", "post", "publish",
+        "পেমেন্ট", "কিনুন", "অর্ডার", "টাকা পাঠান", "বিকাশ", "নগদ", "মুছে", "ডিলিট",
         "place order", "confirm order", "submit order", "send", "পাঠান")
     private val vagueWords = listOf("continue", "confirm", "ok", "yes", "submit", "proceed", "next", "এগিয়ে যান", "ঠিক আছে", "নিশ্চিত", "হ্যাঁ", "পরবর্তী")
     private val riskyContext = listOf(
@@ -115,10 +115,17 @@ object Pure {
         else "https://www.google.com/search?q=" + java.net.URLEncoder.encode(t, "UTF-8")
     }
 
-    fun redactForTraining(text: String): String =
+    fun redact(text: String, limit: Int = 6000): String =
         text.replace(Regex("[\\w.+-]+@[\\w-]+\\.[\\w.]+"), "[email]")
+            .replace(Regex("(?i)(otp|code|pin|password|কোড)\\D{0,20}\\d{4,8}"), "$1 [redacted]")
+            .replace(Regex("\\b\\d{4,6}\\b"), "[code]")
             .replace(Regex("\\d[\\d\\s-]{6,}\\d"), "[number]")
-            .take(120)
+            .take(limit)
+
+    fun redactForTraining(text: String): String = redact(text, 120)
+
+    fun containsSecret(text: String): Boolean =
+        Regex("(?i)(otp|one[- ]time|password|pin|cvv|কোড|পাসওয়ার্ড)\\D{0,20}\\d{4,8}").containsMatchIn(text)
 }
 
 data class AgentAction(

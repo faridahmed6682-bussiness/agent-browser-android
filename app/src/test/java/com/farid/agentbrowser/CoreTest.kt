@@ -56,6 +56,13 @@ class CoreTest {
         assertFalse(out.contains("01712345678"))
     }
 
+    @Test fun pageRedactLongAndOtp() {
+        val out = Pure.redact("Your OTP is 123456 " + "x".repeat(5000))
+        assertFalse(out.contains("123456")); assertTrue(out.length > 1000)
+        assertTrue(Pure.containsSecret("otp 123456"))
+        assertFalse(Pure.needsApproval("Post", "https://x.example", "click", false))
+    }
+
     @Test fun actionParse() {
         val a = ActionParser.parse("```json\n{\"action\":\"click\",\"index\":3,\"reason\":\"go\"}\n```")
         assertEquals("click", a?.action); assertEquals(3, a?.index)
